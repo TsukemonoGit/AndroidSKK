@@ -26,7 +26,7 @@ class SKKEmojiState : SKKConfirmingState {
             else -> {
                 context.oldState.processKey(context, keyCode)
                 if (context.state === context.emojiState) {
-                    context.changeState(context.oldState)
+                    context.changeState(context.stateAfterEmoji())
                 }
             }
         }
@@ -35,18 +35,19 @@ class SKKEmojiState : SKKConfirmingState {
     override fun afterBackspace(context: SKKEngine) {
         super.afterBackspace(context)
         context.oldState.afterBackspace(context)
-        context.changeState(context.oldState)
+        context.changeState(context.stateAfterEmoji())
     }
 
     override fun handleCancel(context: SKKEngine): Boolean {
         super.handleCancel(context)
         val ret = context.oldState.handleCancel(context)
-        context.changeState(context.oldState)
+        context.changeState(context.stateAfterEmoji())
         return ret
     }
 
     override fun changeToFlick(context: SKKEngine): Boolean {
-        context.changeState(context.oldState)
-        return context.oldState.changeToFlick(context)
+        val next = context.stateAfterEmoji()
+        context.changeState(next)
+        return next.changeToFlick(context)
     }
 }
