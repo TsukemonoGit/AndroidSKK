@@ -151,4 +151,50 @@ class StuckCandidatesRecoveryTest {
         )
         assertEquals(null, candidateList())
     }
+
+    /**
+     * 変換開始後に、変換前に走らせた候補サジェスト検索が完了しても、
+     * ▼ の変換候補リストを上書きしないこと。
+     */
+    @Test
+    fun `変換開始後に古い候補サジェストが候補リストを上書きしない`() {
+        val fakeDict = object : SKKDictionaryInterface {
+            override val mRecMan: jdbm.RecordManager? = null
+            override val mBTree: jdbm.btree.BTree<String, String>? = null
+            override val mIsASCII: Boolean = false
+            override val mMutex = kotlinx.coroutines.sync.Mutex()
+            val searched = java.util.concurrent.CountDownLatch(1)
+
+            override suspend fun findKeys(
+                    scope: kotlinx.coroutines.CoroutineScope,
+                    rawKey: String
+            ): List<Pair<String, String>> {
+                searched.countDown()
+                return listOf("かんじ" to "感じ")
+            }
+
+            override fun getCandidates(rawKey: String): List<String>? = null
+            override fun close() {}
+        }
+        engine.reopenDictionaries(listOf(fakeDict))
+
+        engine.changeState(engine.kanjiState)
+        engine.mKanjiKey.append("かんじ")
+        engine.updateSuggestions("かんじ")
+        assertTrue(fakeDict.searched.await(5, java.util.concurrent.TimeUnit.SECONDS))
+
+        // サジェストのメインスレッド処理が走る前に変換を開始する
+        engine.changeState(engine.chooseState)
+        setCandidateList(listOf("漢字", "幹事"))
+        // ここで初めてメインルーパーを進める（古い検索結果の書き戻しが起きるならこの時）
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        Thread.sleep(100)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+        assertEquals(
+                "古いサジェストが変換候補を上書きしている",
+                listOf("漢字", "幹事"),
+                candidateList()
+        )
+    }
 }
