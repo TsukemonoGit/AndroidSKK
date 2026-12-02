@@ -105,6 +105,27 @@ class StuckCandidatesRecoveryTest {
         if (!engine.handleBackspace()) service.pressDel()
     }
 
+    /** 実行中の候補サジェスト検索。 */
+    private fun activeSearchJob(): kotlinx.coroutines.Job? {
+        val f = SKKEngine::class.java.getDeclaredField("mActiveSearchJob")
+        f.isAccessible = true
+        return f.get(engine) as kotlinx.coroutines.Job?
+    }
+
+    /**
+     * 検索コルーチンが最後まで進む（キャンセルされる場合も含む）まで待つ。
+     * 検索結果の書き戻しが起きるなら、この間に必ず起きる。
+     */
+    private fun awaitSearchJob(job: kotlinx.coroutines.Job) {
+        val deadline = System.currentTimeMillis() + 5000
+        while (!job.isCompleted && System.currentTimeMillis() < deadline) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            Thread.sleep(10)
+        }
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertTrue("候補検索が完了していない", job.isCompleted)
+    }
+
     /** ▼変換中に記号候補を開いて記号を選ぶ。 */
     private fun pickSymbolDuringConversion() {
         engine.changeState(engine.chooseState)
@@ -181,15 +202,15 @@ class StuckCandidatesRecoveryTest {
         engine.changeState(engine.kanjiState)
         engine.mKanjiKey.append("かんじ")
         engine.updateSuggestions("かんじ")
+        val searchJob =
+                activeSearchJob() ?: throw AssertionError("候補検索が開始されていない")
         assertTrue(fakeDict.searched.await(5, java.util.concurrent.TimeUnit.SECONDS))
 
         // サジェストのメインスレッド処理が走る前に変換を開始する
         engine.changeState(engine.chooseState)
         setCandidateList(listOf("漢字", "幹事"))
-        // ここで初めてメインルーパーを進める（古い検索結果の書き戻しが起きるならこの時）
-        org.robolectric.shadows.ShadowLooper.idleMainLooper()
-        Thread.sleep(100)
-        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        // 古い検索が最後まで進むのを待つ。書き戻しが起きるならこの間に起きる。
+        awaitSearchJob(searchJob)
 
         assertEquals(
                 "古いサジェストが変換候補を上書きしている",
