@@ -66,6 +66,8 @@ class SKKEngine(
     // 現在実行中の検索コルーチン。旧検索をキャンセルして新検索を起動するために保持
     private var mActiveSearchJob: Job? = null
     private var mSuggestionsSuspended: Boolean = false
+    // 候補サジェスト検索の世代。状態が変わった後に古い検索結果を書き戻さないために使う
+    private var mSuggestionGeneration = 0
 
     // ひらがなや英単語などの入力途中
     internal val mComposing = StringBuilder()
@@ -225,6 +227,13 @@ class SKKEngine(
     }
 
     fun handleBackspace(): Boolean {
+        // 候補リストを失った▼／絞り込み状態は、何も起きないまま入力を食べ続ける。
+        // 通常の入力状態に戻して、確定済みの文字を削除できるようにする。
+        if (isConfirmingStateWithoutCandidates()) {
+            changeState(kanaState)
+            return false
+        }
+
         when {
             state is SKKNarrowingState || state is SKKChooseState || state is SKKEmojiState -> {
                 state.afterBackspace(this)
@@ -260,6 +269,28 @@ class SKKEngine(
     fun handleCancel(): Boolean {
         return state.handleCancel(this)
     }
+
+    /**
+     * ▼／絞り込み状態なのに候補リストが無い（候補を選べない）状態かどうか。
+     *
+     * 状態遷移の途中や非同期の候補検索の結果、この組み合わせに陥ることがあり、
+     * backspace や濁点が「何も起きないのに消費される」状態になる。
+     */
+    private fun isConfirmingStateWithoutCandidates(): Boolean =
+            (state is SKKChooseState || state is SKKNarrowingState) &&
+                    mCandidateList.isNullOrEmpty()
+
+    /**
+     * 絵文字／記号候補から戻る先。
+     *
+     * 記号候補へ入る時点で元の▼の候補は捨てられているので、▼／絞り込みへは戻らず
+     * 通常の入力状態へ戻す。候補の無い▼に戻すと入力を抜けられなくなる。
+     */
+    internal fun stateAfterEmoji(): SKKState =
+            when (oldState) {
+                is SKKChooseState, is SKKNarrowingState -> kanaState
+                else -> oldState
+            }
 
     /**
      * commitTextのラッパー 登録作業中なら登録内容に追加し，表示を更新
@@ -422,6 +453,10 @@ class SKKEngine(
     //      （前回: okurigana.isNotEmpty() で return していたため "つなk" 等のケースが未対応だった）
 
     fun changeLastChar(type: String) {
+        // 候補リストを失った▼／絞り込み状態からは入力状態に戻し、確定済みの文字に対して
+        // 濁点・小文字変換などを適用する（黙って無視され続けないように）。
+        if (isConfirmingStateWithoutCandidates()) changeState(kanaState)
+
         when {
             state is SKKKanjiState && mComposing.isEmpty() && mKanjiKey.isNotEmpty() -> {
                 val s = mKanjiKey.toString() // ▽あい
@@ -769,6 +804,7 @@ class SKKEngine(
 
         // 実行中の検索があればキャンセル（SupervisorJobのためスコープは生き続ける）
         mActiveSearchJob?.cancel()
+        val generation = ++mSuggestionGeneration
 
         // 独立したスコープ上で起動。旧検索のキャンセルが新検索に影響しない
         mActiveSearchJob = mSuggestionsScope.launch(Dispatchers.Default) {
@@ -788,9 +824,14 @@ class SKKEngine(
             }
 
             set.distinctBy { it.second }.let { uniqueSet ->
-                // B22修正: 共有変数への書き込みをwithContext(Dispatchers.Main)内に移動
-                // 旧Jobのcancel直後でも、メインスレッドで直列化されるためデータ競合しない
+                // 共有変数への書き込みはメインスレッドで直列化する。さらに世代を確認し、
+                // 検索中に状態が変わった（変換を開始した等）場合は結果を書き戻さない。
                 withContext(Dispatchers.Main) {
+                    if (generation != mSuggestionGeneration) return@withContext
+                    // ▼／絞り込みの候補リストは変換候補なので、補完候補で上書きしない
+                    if (state is SKKChooseState || state is SKKNarrowingState) {
+                        return@withContext
+                    }
                     mCompletionList = uniqueSet.map { it.first }
                     mCandidateList = uniqueSet.map { it.second }
                     mCandidateKanjiKey = str
@@ -822,6 +863,7 @@ class SKKEngine(
     internal fun suspendSuggestions() {
         mActiveSearchJob?.cancel()
         mActiveSearchJob = null
+        mSuggestionGeneration++
         mSuggestionsSuspended = true
     }
 
@@ -1180,7 +1222,15 @@ class SKKEngine(
             pickSuggestion(index, unregister)
             return
         }
-        val candidateList = mCandidateList ?: return
+        val candidateList = mCandidateList
+        if (candidateList.isNullOrEmpty()) {
+            // 候補を選べない▼／絞り込み状態に留まると、backspace や Enter が
+            // 何も起きないまま消費され続ける。通常の入力状態に戻す。
+            if (state is SKKChooseState || state is SKKNarrowingState) {
+                changeState(kanaState)
+            }
+            return
+        }
         val candidate = StringBuilder(getCandidate(index) ?: return)
 
         if (unregister) {
@@ -1335,7 +1385,7 @@ class SKKEngine(
                         confirmingState.pendingLambda = {
                             lambda()
                             reset()
-                            changeState(oldState)
+                            changeState(stateAfterEmoji())
                         }
                         return
                     } else {
@@ -1354,7 +1404,7 @@ class SKKEngine(
                         commitTextSKK(removeAnnotation(s))
                         if (emojiState.isSequential) return
                         reset() // 暗黙の確定がされないように
-                        changeState(oldState)
+                        changeState(stateAfterEmoji())
                     }
                 }
             }
@@ -1362,6 +1412,9 @@ class SKKEngine(
     }
 
     private fun reset() {
+        // 状態が変わったら、実行中／完了待ちの候補検索結果は書き戻さない
+        mActiveSearchJob?.cancel()
+        mSuggestionGeneration++
         clearPendingConfirmation()
         mComposing.setLength(0)
         mKanjiKey.setLength(0)
