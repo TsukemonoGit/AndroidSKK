@@ -706,19 +706,20 @@ class SKKService : InputMethodService() {
                 }
 
         if (keyboardType == "ignore") {
-            if (restarting) {
-                if (mEngine.mComposingText.isNotEmpty()) {
-                    val composingText = mEngine.mComposingText.toString()
-                    dLog("restarting: setComposingText(${mEngine.mComposingText})")
-                    currentInputConnection.apply {
-                        getTextBeforeCursor(composingText.length, 0).let {
-                            if (it == composingText) {
-                                deleteSurroundingText(it.length, 0)
-                            } // 回転などでテキストが確定されていることがあるので消す
-                        }
-                        setComposingText(mEngine.mComposingText, 1)
-                        // candidatesView も復元したいけど無理っぽい
+            // restarting=true でも復元する変換中テキストが無い場合はリセットする。
+            // これが無いと、変換中(▽/▼)にキーボードを閉じて再度開いたとき
+            // 候補リストを持たない SKKChooseState が残り、削除/左右/こもじキーが効かなくなる。
+            if (restarting && mEngine.mComposingText.isNotEmpty()) {
+                val composingText = mEngine.mComposingText.toString()
+                dLog("restarting: setComposingText(${mEngine.mComposingText})")
+                currentInputConnection.apply {
+                    getTextBeforeCursor(composingText.length, 0).let {
+                        if (it == composingText) {
+                            deleteSurroundingText(it.length, 0)
+                        } // 回転などでテキストが確定されていることがあるので消す
                     }
+                    setComposingText(mEngine.mComposingText, 1)
+                    // candidatesView も復元したいけど無理っぽい
                 }
             } else {
                 mEngine.resetOnStartInput()

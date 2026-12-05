@@ -2,7 +2,11 @@ package jp.deadend.noname.skk
 
 import androidx.test.core.app.ApplicationProvider
 import android.content.Intent
+import android.text.InputType
 import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
+import jp.deadend.noname.skk.engine.SKKChooseState
+import jp.deadend.noname.skk.engine.SKKEngine
 import jp.deadend.noname.skk.engine.SKKHiraganaState
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -58,5 +62,30 @@ class SKKServiceLifecycleTest {
 
         val intent = Intent().putExtra(SKKService.KEY_COMMAND, SKKService.COMMAND_CLOSE_USER_DICT)
         service.onStartCommand(intent, 0, 1)
+    }
+
+    /**
+     * 変換中(▼)にキーボードを閉じて再度開くと、候補リストを失った SKKChooseState が残り、
+     * 削除/左右/こもじキーが効かなくなる不具合の再発防止。
+     * restarting=true でも復元する変換中テキストが無ければ状態をリセットすること。
+     */
+    @Test
+    fun testRestartingWithoutComposingResetsTransientState() {
+        val service = Robolectric.buildService(SKKService::class.java).create().get()
+        val engineField = SKKService::class.java.getDeclaredField("mEngine")
+        engineField.isAccessible = true
+        val engine = engineField.get(service) as SKKEngine
+
+        // キーボードを閉じた後と同じ「候補リストの無い変換中状態」を作る
+        engine.changeState(engine.chooseState)
+        engine.mKanjiKey.setLength(0)
+        engine.mComposingText.setLength(0)
+        assertTrue(engine.state is SKKChooseState)
+
+        val info = EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT }
+        service.onStartInput(info, true)
+
+        // 変換中テキストが無い restarting では通常の仮名状態に戻ること
+        assertTrue(engine.state is SKKHiraganaState)
     }
 }
